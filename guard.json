@@ -1,0 +1,45 @@
+{
+  "parameters": [
+    {
+      "keyword": "--interface",
+      "alias": "-i",
+      "desc": "指定监控的网卡，默认监控所有网卡",
+      "default": "all",
+      "must": false,
+      "type": "string"
+    },
+    {
+      "keyword": "--whitelist",
+      "alias": "-w",
+      "desc": "白名单文件路径，包含允许的进程名、远程IP和端口",
+      "default": "whitelist.json",
+      "must": false,
+      "type": "string"
+    },
+    {
+      "keyword": "--interval",
+      "alias": "-t",
+      "desc": "采样间隔（秒），多久检查一次系统网络连接",
+      "default": 5.0,
+      "must": false,
+      "type": "float"
+    },
+    {
+      "keyword": "--alert-mode",
+      "alias": "-a",
+      "desc": "告警模式，可选值：log（仅日志）、console（仅控制台）、both（两者都有）",
+      "default": "both",
+      "must": false,
+      "type": "string",
+      "choices": ["log", "console", "both"]
+    },
+    {
+      "keyword": "--daemon",
+      "alias": "-d",
+      "desc": "以后台进程方式运行，不占用当前终端",
+      "default": false,
+      "must": false,
+      "type": "boolean"
+    }
+  ]
+}
