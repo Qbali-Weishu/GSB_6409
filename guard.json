@@ -3,7 +3,7 @@
     {
       "keyword": "--interface",
       "alias": "-i",
-      "desc": "指定监控的网卡，默认监控所有网卡",
+      "desc": "指定监控的网卡，默认监控所有网卡。会真正过滤该网卡上的所有连接，处理通配符地址（*、0.0.0.0、[::]）。",
       "default": "all",
       "must": false,
       "type": "string"
@@ -11,7 +11,7 @@
     {
       "keyword": "--whitelist",
       "alias": "-w",
-      "desc": "白名单文件路径，包含允许的进程名、远程IP和端口",
+      "desc": "白名单文件路径，默认: whitelist.json。支持进程名、进程路径（含通配符）、进程哈希（SHA256）、远程IP、远程端口、正则模式等。",
       "default": "whitelist.json",
       "must": false,
       "type": "string"
@@ -19,7 +19,7 @@
     {
       "keyword": "--interval",
       "alias": "-t",
-      "desc": "采样间隔（秒），多久检查一次系统网络连接",
+      "desc": "采样间隔（秒），默认: 5秒。建议设置为1-2秒以减少短连接漏检。如果采样间隔大于2秒，会提示用户可能漏检短连接。",
       "default": 5.0,
       "must": false,
       "type": "float"
@@ -27,7 +27,7 @@
     {
       "keyword": "--alert-mode",
       "alias": "-a",
-      "desc": "告警模式，可选值：log（仅日志）、console（仅控制台）、both（两者都有）",
+      "desc": "告警模式，可选值：log（仅日志文件）、console（仅控制台）、both（两者都有），默认: both。日志和告警分别写入不同的文件。守护进程模式下不会有控制台高亮输出。",
       "default": "both",
       "must": false,
       "type": "string",
@@ -36,7 +36,7 @@
     {
       "keyword": "--daemon",
       "alias": "-d",
-      "desc": "以后台进程方式运行，不占用当前终端",
+      "desc": "以后台进程方式运行。此模式下不会有控制台高亮输出，日志和告警按模式写入文件。",
       "default": false,
       "must": false,
       "type": "boolean"

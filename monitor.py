@@ -3,13 +3,6 @@
 """
 安全运维监控工具 - 监控系统进程对外通信
 检测不在白名单中的可疑连接
-
-改进版本特性：
-1. 网卡参数真正限制监控的网卡
-2. 分离日志和告警输出，各自独立开关
-3. 白名单增加进程完整路径或哈希校验
-4. 守护进程模式下告警改用syslog或单独通知
-5. 加入netstat或ss作为备选命令并检查可用性
 """
 
 import argparse
@@ -18,14 +11,9 @@ import time
 import subprocess
 import re
 import logging
-import logging.handlers
 import os
 import sys
 import hashlib
-import select
-import fcntl
-import socket
-import struct
 from datetime import datetime
 from collections import defaultdict
 
@@ -43,7 +31,7 @@ class ANSI:
 class ConnectionMonitor:
     """网络连接监控器"""
     
-    # 可用的网络命令
+    # 可用的网络命令，按优先级排序
     NETWORK_COMMANDS = [
         {'name': 'lsof', 'check': ['lsof', '-v'], 'priority': 1},
         {'name': 'ss', 'check': ['ss', '--version'], 'priority': 2},
@@ -55,12 +43,10 @@ class ConnectionMonitor:
         self.interface = args.interface
         self.whitelist_path = args.whitelist
         self.interval = args.interval
+        self.alert_mode = args.alert_mode
         self.seen_connections = set()
         self.is_daemon = args.daemon
         self.is_macos = sys.platform == 'darwin'
-        
-        # 初始化输出配置
-        self._init_output_config()
         
         # 先配置日志系统
         self._setup_logging()
@@ -77,59 +63,6 @@ class ConnectionMonitor:
         # 记录启动信息
         self._log_startup_info()
 
-    def _init_output_config(self):
-        """初始化输出配置"""
-        # 日志输出配置
-        self.log_output_console = False
-        self.log_output_file = False
-        self.log_output_none = False
-        
-        if self.args.log_output == 'console':
-            self.log_output_console = True
-        elif self.args.log_output == 'file':
-            self.log_output_file = True
-        elif self.args.log_output == 'both':
-            self.log_output_console = True
-            self.log_output_file = True
-        elif self.args.log_output == 'none':
-            self.log_output_none = True
-        
-        # 告警输出配置
-        self.alert_output_console = False
-        self.alert_output_file = False
-        self.alert_output_syslog = False
-        self.alert_output_none = False
-        
-        # 守护进程模式下，默认使用syslog而不是console
-        if self.is_daemon:
-            # 守护进程模式下，优先使用syslog
-            if self.args.alert_output == 'console':
-                # 如果用户指定了console，在守护进程模式下改为syslog
-                self.alert_output_syslog = True
-            elif self.args.alert_output == 'file':
-                self.alert_output_file = True
-            elif self.args.alert_output == 'syslog':
-                self.alert_output_syslog = True
-            elif self.args.alert_output == 'both':
-                # 守护进程模式下，both改为file+syslog
-                self.alert_output_file = True
-                self.alert_output_syslog = True
-            elif self.args.alert_output == 'none':
-                self.alert_output_none = True
-        else:
-            # 前台模式
-            if self.args.alert_output == 'console':
-                self.alert_output_console = True
-            elif self.args.alert_output == 'file':
-                self.alert_output_file = True
-            elif self.args.alert_output == 'syslog':
-                self.alert_output_syslog = True
-            elif self.args.alert_output == 'both':
-                self.alert_output_console = True
-                self.alert_output_file = True
-            elif self.args.alert_output == 'none':
-                self.alert_output_none = True
-
     def _setup_logging(self):
         """配置日志系统"""
         self.logger = logging.getLogger('ConnectionMonitor')
@@ -142,51 +75,31 @@ class ConnectionMonitor:
             datefmt='%Y-%m-%d %H:%M:%S'
         )
         
-        # 控制台日志处理器
-        if self.log_output_console and not self.is_daemon:
+        # 日志文件名
+        self.log_filename = f"connection_monitor_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        self.alert_filename = f"connection_alerts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        
+        # 根据alert_mode配置输出
+        # log: 仅日志文件
+        # console: 仅控制台（前台模式）
+        # both: 两者都有
+        
+        # 控制台处理器（仅前台模式）
+        if not self.is_daemon and (self.alert_mode == 'console' or self.alert_mode == 'both'):
             console_handler = logging.StreamHandler(sys.stdout)
             console_handler.setLevel(logging.INFO)
             console_handler.setFormatter(log_formatter)
             self.logger.addHandler(console_handler)
         
-        # 文件日志处理器
-        if self.log_output_file:
-            self.log_filename = f"connection_monitor_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        # 文件日志处理器（始终记录日志）
+        if self.alert_mode == 'log' or self.alert_mode == 'both':
             file_handler = logging.FileHandler(self.log_filename)
             file_handler.setLevel(logging.DEBUG)
             file_handler.setFormatter(log_formatter)
             self.logger.addHandler(file_handler)
-        else:
-            self.log_filename = None
         
-        # Syslog处理器（用于告警）
-        if self.alert_output_syslog:
-            try:
-                if self.is_macos:
-                    # macOS使用不同的syslog地址
-                    syslog_address = '/var/run/syslog'
-                else:
-                    syslog_address = '/dev/log'
-                
-                self.syslog_handler = logging.handlers.SysLogHandler(
-                    address=syslog_address,
-                    facility=logging.handlers.SysLogHandler.LOG_DAEMON
-                )
-                syslog_formatter = logging.Formatter(
-                    'ConnectionMonitor[%(process)d]: %(levelname)s - %(message)s'
-                )
-                self.syslog_handler.setFormatter(syslog_formatter)
-                self.logger.addHandler(self.syslog_handler)
-            except Exception as e:
-                # 如果syslog不可用，记录错误
-                print(f"警告: 无法初始化syslog: {e}")
-                self.syslog_handler = None
-        else:
-            self.syslog_handler = None
-        
-        # 告警文件处理器
-        if self.alert_output_file:
-            self.alert_filename = f"connection_alerts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+        # 告警文件处理器（单独的告警文件）
+        if self.alert_mode == 'log' or self.alert_mode == 'both':
             self.alert_file_handler = logging.FileHandler(self.alert_filename)
             alert_formatter = logging.Formatter(
                 '%(asctime)s - ALERT - %(message)s',
@@ -195,51 +108,95 @@ class ConnectionMonitor:
             self.alert_file_handler.setFormatter(alert_formatter)
             self.alert_file_handler.setLevel(logging.WARNING)
         else:
-            self.alert_filename = None
             self.alert_file_handler = None
 
     def _select_network_command(self):
         """选择可用的网络命令"""
         self.available_commands = []
         
-        for cmd_info in self.NETWORK_COMMANDS:
+        # macOS上优先使用lsof，因为ss和netstat可能不好使
+        if self.is_macos:
+            # 先检查lsof
             try:
                 result = subprocess.run(
-                    cmd_info['check'],
+                    ['lsof', '-v'],
                     capture_output=True,
                     text=True,
                     timeout=5
                 )
-                if result.returncode == 0 or (cmd_info['name'] == 'netstat' and result.returncode != 127):
-                    self.available_commands.append(cmd_info['name'])
-                    self.logger.info(f"发现可用的网络命令: {cmd_info['name']}")
-            except FileNotFoundError:
-                continue
+                if result.returncode == 0:
+                    self.available_commands.append('lsof')
+                    self.logger.info("发现可用的网络命令: lsof")
             except Exception as e:
-                self.logger.debug(f"检查命令 {cmd_info['name']} 时出错: {e}")
+                self.logger.warning(f"检查lsof时出错: {e}")
+            
+            # 检查ss，但在macOS上可能不好使
+            try:
+                result = subprocess.run(
+                    ['ss', '--version'],
+                    capture_output=True,
+                    text=True,
+                    timeout=5
+                )
+                if result.returncode == 0:
+                    self.logger.info("发现命令ss，但在macOS上可能功能有限，优先使用lsof")
+            except FileNotFoundError:
+                self.logger.info("命令ss在系统上不可用")
+            except Exception as e:
+                self.logger.info(f"检查ss时出错: {e}")
+            
+            # 检查netstat
+            try:
+                result = subprocess.run(
+                    ['netstat', '-an'],
+                    capture_output=True,
+                    text=True,
+                    timeout=5
+                )
+                if result.returncode == 0:
+                    self.logger.info("发现命令netstat，但在macOS上可能功能有限，优先使用lsof")
+            except Exception as e:
+                self.logger.info(f"检查netstat时出错: {e}")
+        else:
+            # Linux上按优先级检查所有命令
+            for cmd_info in self.NETWORK_COMMANDS:
+                try:
+                    result = subprocess.run(
+                        cmd_info['check'],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    if result.returncode == 0 or (cmd_info['name'] == 'netstat' and result.returncode != 127):
+                        self.available_commands.append(cmd_info['name'])
+                        self.logger.info(f"发现可用的网络命令: {cmd_info['name']}")
+                except FileNotFoundError:
+                    continue
+                except Exception as e:
+                    self.logger.debug(f"检查命令 {cmd_info['name']} 时出错: {e}")
         
         if not self.available_commands:
             error_msg = "没有找到可用的网络命令（lsof、ss、netstat都不可用）"
             self.logger.error(error_msg)
             raise RuntimeError(error_msg)
         
-        # 按优先级排序，选择优先级最高的
-        self.available_commands.sort(
-            key=lambda x: next(
-                (c['priority'] for c in self.NETWORK_COMMANDS if c['name'] == x),
-                999
-            )
-        )
+        # 选择主要命令
         self.primary_command = self.available_commands[0]
         self.logger.info(f"将使用主要网络命令: {self.primary_command}")
+        
+        if len(self.available_commands) > 1:
+            self.logger.info(f"备用网络命令: {', '.join(self.available_commands[1:])}")
 
     def _init_interface_ips(self):
         """初始化网卡IP地址，用于真正限制监控"""
         self.interface_ips = set()
+        self.interface_name = None
         
         if self.interface == 'all' or not self.interface:
             self.logger.info("监控所有网卡的连接")
             return
+        
+        self.interface_name = self.interface
         
         try:
             # 获取指定网卡的IP地址
@@ -319,31 +276,16 @@ class ConnectionMonitor:
         self.logger.info(f"白名单文件: {self.whitelist_path}")
         self.logger.info(f"采样间隔: {self.interval}秒")
         self.logger.info(f"主要网络命令: {self.primary_command}")
-        self.logger.info(f"备用网络命令: {', '.join(self.available_commands[1:]) if len(self.available_commands) > 1 else '无'}")
-        
-        # 日志输出配置
-        log_config = []
-        if self.log_output_console:
-            log_config.append("控制台")
-        if self.log_output_file:
-            log_config.append(f"文件({self.log_filename})")
-        if self.log_output_none:
-            log_config.append("无")
-        self.logger.info(f"日志输出: {', '.join(log_config)}")
-        
-        # 告警输出配置
-        alert_config = []
-        if self.alert_output_console:
-            alert_config.append("控制台")
-        if self.alert_output_file:
-            alert_config.append(f"文件({self.alert_filename})")
-        if self.alert_output_syslog:
-            alert_config.append("Syslog")
-        if self.alert_output_none:
-            alert_config.append("无")
-        self.logger.info(f"告警输出: {', '.join(alert_config)}")
-        
+        self.logger.info(f"告警模式: {self.alert_mode}")
         self.logger.info(f"守护进程模式: {'是' if self.is_daemon else '否'}")
+        
+        # 提示短连接漏检问题
+        if self.interval > 2.0:
+            self.logger.warning(
+                f"当前采样间隔为 {self.interval} 秒，可能会漏检短连接。"
+                f"建议缩短采样间隔（如1-2秒）以减少漏检。"
+            )
+        
         self.logger.info("-" * 60)
 
     def load_whitelist(self):
@@ -407,12 +349,20 @@ class ConnectionMonitor:
                 # 解析输出，找到n开头的行（路径）
                 for line in result.stdout.split('\n'):
                     if line.startswith('n') and '/' in line:
-                        return line[1:]  # 去掉开头的n
+                        path = line[1:]  # 去掉开头的n
+                        # 使用realpath规范化路径
+                        try:
+                            return os.path.realpath(path)
+                        except:
+                            return path
             else:
                 # Linux读取/proc/pid/exe符号链接
                 exe_path = f'/proc/{pid}/exe'
                 if os.path.exists(exe_path):
-                    return os.path.realpath(exe_path)
+                    try:
+                        return os.path.realpath(exe_path)
+                    except:
+                        return os.readlink(exe_path)
                 
                 # 也可以读取/proc/pid/cmdline
                 cmdline_path = f'/proc/{pid}/cmdline'
@@ -423,7 +373,10 @@ class ConnectionMonitor:
                             # 取第一个参数作为路径
                             parts = cmdline.split()
                             if parts:
-                                return parts[0]
+                                try:
+                                    return os.path.realpath(parts[0])
+                                except:
+                                    return parts[0]
         except Exception as e:
             self.logger.debug(f"获取进程 {pid} 路径时出错: {e}")
         
@@ -435,6 +388,9 @@ class ConnectionMonitor:
             return None
         
         try:
+            # 先规范化路径
+            filepath = os.path.realpath(filepath)
+            
             hasher = hashlib.new(algorithm)
             with open(filepath, 'rb') as f:
                 # 分块读取大文件
@@ -470,20 +426,53 @@ class ConnectionMonitor:
         if self.interface_ips:
             filtered_connections = []
             for conn in connections:
-                local_ip = conn.get('local_ip', '')
-                # 检查本地IP是否属于指定网卡
-                if local_ip in self.interface_ips:
+                if self._should_include_connection(conn):
                     filtered_connections.append(conn)
-                # 也检查IPv6链路本地地址的情况
-                elif '%' in local_ip:
-                    base_ip = local_ip.split('%')[0]
-                    if base_ip in self.interface_ips:
-                        filtered_connections.append(conn)
             
             self.logger.debug(f"根据网卡过滤后剩余 {len(filtered_connections)} 个连接")
             return filtered_connections
         
         return connections
+
+    def _should_include_connection(self, conn):
+        """检查连接是否应该被包含（基于网卡过滤）"""
+        local_ip = conn.get('local_ip', '')
+        
+        # 如果没有指定网卡，包含所有连接
+        if not self.interface_ips:
+            return True
+        
+        # 处理通配符地址
+        # * 或 0.0.0.0 或 [::] 表示监听所有网卡
+        wildcard_addresses = ['*', '0.0.0.0', '::', '[::]', '']
+        
+        if local_ip in wildcard_addresses:
+            # 这是一个监听端口，监听所有网卡
+            # 如果用户指定了网卡，我们需要决定是否包含这些连接
+            # 策略：监听所有网卡的连接也包含在监控中
+            # 因为这些连接可能会接受来自指定网卡的连接
+            self.logger.debug(f"通配符本地地址 {local_ip}，包含此连接")
+            return True
+        
+        # 检查本地IP是否属于指定网卡
+        if local_ip in self.interface_ips:
+            return True
+        
+        # 检查IPv6链路本地地址的情况（可能包含%接口名）
+        if '%' in local_ip:
+            base_ip = local_ip.split('%')[0]
+            if base_ip in self.interface_ips:
+                return True
+            
+            # 也检查接口名是否匹配
+            if '%' in local_ip:
+                interface_part = local_ip.split('%')[1]
+                if interface_part == self.interface_name:
+                    return True
+        
+        # 不匹配任何条件，排除此连接
+        self.logger.debug(f"本地地址 {local_ip} 不属于网卡 {self.interface_name}，排除此连接")
+        return False
 
     def _get_connections_lsof(self):
         """使用lsof获取网络连接信息"""
@@ -570,8 +559,10 @@ class ConnectionMonitor:
                         process_path = self.get_process_path(current_conn['pid'])
                         if process_path:
                             current_conn['process_path'] = process_path
-                            # 计算哈希（可选，可能比较耗时）
-                            # current_conn['process_hash'] = self.calculate_file_hash(process_path)
+                            # 真正计算哈希
+                            process_hash = self.calculate_file_hash(process_path)
+                            if process_hash:
+                                current_conn['process_hash'] = process_hash
             
             # 添加最后一个连接
             if current_conn and current_conn.get('remote_ip'):
@@ -692,6 +683,10 @@ class ConnectionMonitor:
                     process_path = self.get_process_path(pid)
                     if process_path:
                         conn['process_path'] = process_path
+                        # 真正计算哈希
+                        process_hash = self.calculate_file_hash(process_path)
+                        if process_hash:
+                            conn['process_hash'] = process_hash
                 
                 connections.append(conn)
         
@@ -803,6 +798,10 @@ class ConnectionMonitor:
                     process_path = self.get_process_path(pid)
                     if process_path:
                         conn['process_path'] = process_path
+                        # 真正计算哈希
+                        process_hash = self.calculate_file_hash(process_path)
+                        if process_hash:
+                            conn['process_hash'] = process_hash
                 
                 connections.append(conn)
         
@@ -831,6 +830,7 @@ class ConnectionMonitor:
         # 检查进程路径白名单
         whitelisted_paths = self.whitelist.get('process_paths', [])
         if process_path and whitelisted_paths:
+            # 路径已经在获取时用realpath规范化了
             for allowed_path in whitelisted_paths:
                 # 支持精确匹配和通配符匹配
                 if allowed_path == process_path:
@@ -842,10 +842,12 @@ class ConnectionMonitor:
                     if re.match(pattern, process_path):
                         return True
         
-        # 检查进程哈希白名单
+        # 检查进程哈希白名单（真正比对）
         whitelisted_hashes = self.whitelist.get('process_hashes', [])
-        if process_hash and process_hash in whitelisted_hashes:
-            return True
+        if process_hash and whitelisted_hashes:
+            if process_hash in whitelisted_hashes:
+                self.logger.debug(f"进程哈希匹配白名单: {process_hash}")
+                return True
         
         # 检查远程IP白名单
         if remote_ip in self.whitelist.get('remote_ips', []):
@@ -891,9 +893,6 @@ class ConnectionMonitor:
 
     def _send_alert(self, conn):
         """发送告警"""
-        if self.alert_output_none:
-            return
-        
         # 构建告警消息
         alert_msg = (
             f"可疑连接检测 - 进程: {conn['process_name']} (PID: {conn['pid']}), "
@@ -905,43 +904,37 @@ class ConnectionMonitor:
         if conn.get('process_path'):
             alert_msg += f", 进程路径: {conn['process_path']}"
         
-        # 控制台告警
-        if self.alert_output_console and not self.is_daemon:
+        if conn.get('process_hash'):
+            alert_msg += f", 进程哈希: {conn['process_hash']}"
+        
+        # 控制台告警（仅前台模式）
+        if not self.is_daemon and (self.alert_mode == 'console' or self.alert_mode == 'both'):
             self._console_alert(conn)
         
         # 文件告警
-        if self.alert_output_file and self.alert_file_handler:
-            self.alert_file_handler.emit(
-                logging.LogRecord(
-                    'Alert',
-                    logging.WARNING,
-                    '',
-                    0,
-                    alert_msg,
-                    None,
-                    None
+        if self.alert_mode == 'log' or self.alert_mode == 'both':
+            # 写入主日志
+            self.logger.warning(alert_msg)
+            
+            # 写入单独的告警文件
+            if self.alert_file_handler:
+                self.alert_file_handler.emit(
+                    logging.LogRecord(
+                        'Alert',
+                        logging.WARNING,
+                        '',
+                        0,
+                        alert_msg,
+                        None,
+                        None
+                    )
                 )
-            )
-        
-        # Syslog告警
-        if self.alert_output_syslog and self.syslog_handler:
-            self.syslog_handler.emit(
-                logging.LogRecord(
-                    'Alert',
-                    logging.WARNING,
-                    '',
-                    0,
-                    alert_msg,
-                    None,
-                    None
-                )
-            )
-        
-        # 同时记录到主日志
-        self.logger.warning(alert_msg)
 
     def _console_alert(self, conn):
-        """在控制台高亮显示告警"""
+        """在控制台高亮显示告警（仅前台模式）"""
+        if self.is_daemon:
+            return
+        
         print(f"\n{ANSI.RED}{ANSI.BOLD}⚠️  可疑连接检测 ⚠️{ANSI.RESET}")
         print(f"{ANSI.MAGENTA}时间: {ANSI.RESET}{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print(f"{ANSI.CYAN}进程名: {ANSI.RESET}{conn['process_name']}")
@@ -950,6 +943,9 @@ class ConnectionMonitor:
         
         if conn.get('process_path'):
             print(f"{ANSI.CYAN}进程路径: {ANSI.RESET}{conn['process_path']}")
+        
+        if conn.get('process_hash'):
+            print(f"{ANSI.CYAN}进程哈希: {ANSI.RESET}{conn['process_hash']}")
         
         print(f"{ANSI.CYAN}本地地址: {ANSI.RESET}{conn['local_ip']}:{conn['local_port']}")
         print(f"{ANSI.CYAN}远程地址: {ANSI.RESET}{ANSI.RED}{conn['remote_ip']}:{conn['remote_port']}{ANSI.RESET}")
@@ -972,9 +968,8 @@ class ConnectionMonitor:
         except KeyboardInterrupt:
             if not self.is_daemon:
                 print(f"\n{ANSI.YELLOW}监控已停止{ANSI.RESET}")
-                if self.log_filename:
+                if self.alert_mode == 'log' or self.alert_mode == 'both':
                     print(f"{ANSI.CYAN}日志文件: {self.log_filename}{ANSI.RESET}")
-                if self.alert_filename:
                     print(f"{ANSI.CYAN}告警文件: {self.alert_filename}{ANSI.RESET}")
             self.logger.info("监控工具被用户中断")
 
@@ -1001,28 +996,20 @@ def main():
         '--interval', '-t',
         type=float,
         default=5.0,
-        help='采样间隔（秒），默认: 5秒'
-    )
-    
-    # 分离日志和告警输出配置
-    parser.add_argument(
-        '--log-output', '-lo',
-        choices=['console', 'file', 'both', 'none'],
-        default='both',
-        help='日志输出位置: console(控制台), file(文件), both(两者), none(无)，默认: both'
+        help='采样间隔（秒），默认: 5秒。建议设置为1-2秒以减少短连接漏检。'
     )
     
     parser.add_argument(
-        '--alert-output', '-ao',
-        choices=['console', 'file', 'syslog', 'both', 'none'],
+        '--alert-mode', '-a',
+        choices=['log', 'console', 'both'],
         default='both',
-        help='告警输出位置: console(控制台), file(文件), syslog(系统日志), both(控制台+文件), none(无)，默认: both。守护进程模式下console会自动转为syslog。'
+        help='告警模式: log(仅日志文件), console(仅控制台), both(两者都有)，默认: both'
     )
     
     parser.add_argument(
         '--daemon', '-d',
         action='store_true',
-        help='以后台进程方式运行。此模式下控制台告警会自动转为syslog。'
+        help='以后台进程方式运行。此模式下不会有控制台高亮输出。'
     )
     
     args = parser.parse_args()

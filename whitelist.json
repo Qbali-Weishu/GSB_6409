@@ -21,6 +21,21 @@
     "ping",
     "traceroute"
   ],
+  "process_paths": [
+    "/usr/bin/ssh",
+    "/usr/bin/curl",
+    "/usr/bin/wget",
+    "/usr/bin/git",
+    "/usr/local/bin/*",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Safari.app/Contents/MacOS/Safari",
+    "/Applications/Firefox.app/Contents/MacOS/firefox",
+    "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"
+  ],
+  "process_hashes": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "sha256:这里放置实际的进程哈希值，用于精确校验"
+  ],
   "remote_ips": [
     "8.8.8.8",
     "8.8.4.4",

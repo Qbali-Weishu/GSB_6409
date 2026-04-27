@@ -15,6 +15,7 @@ class Args:
     whitelist = 'whitelist.json'
     interval = 1.0
     alert_mode = 'both'
+    daemon = False
 
 args = Args()
 
