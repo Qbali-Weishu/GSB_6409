@@ -1,0 +1,43 @@
+{
+  "processes": [
+    "Google Chrome",
+    "Safari",
+    "Firefox",
+    "Code",
+    "iTerm2",
+    "Terminal",
+    "ssh",
+    "scp",
+    "rsync",
+    "git",
+    "curl",
+    "wget",
+    "python3",
+    "python",
+    "node",
+    "npm",
+    "docker",
+    "kubectl",
+    "ping",
+    "traceroute"
+  ],
+  "remote_ips": [
+    "8.8.8.8",
+    "8.8.4.4",
+    "114.114.114.114",
+    "127.0.0.1",
+    "localhost"
+  ],
+  "remote_ports": [
+    "22",
+    "80",
+    "443",
+    "53",
+    "123"
+  ],
+  "patterns": [
+    ".*:192\\.168\\..*:.*",
+    ".*:10\\..*:.*",
+    ".*:172\\.(1[6-9]|2[0-9]|3[0-1])\\..*:.*"
+  ]
+}
